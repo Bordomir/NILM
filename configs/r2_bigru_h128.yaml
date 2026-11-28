@@ -1,4 +1,4 @@
-# Szukanie najlepszego modelu, round2: CNN-BiGRU, hidden 128 i dropout 0.2 (większa pojemność)
+# Szukanie najlepszego modelu, round2: CNN-BiGRU, hidden 128 i dropout 0.2; bez AMP (z bf16 strata dawała NaN)
 # Wybór tylko po val/mae/mean; test raportujemy na końcu.
 name: r2-bigru-h128
 preprocess: {max_gap_s: 60}
@@ -15,7 +15,7 @@ model:
   name: cnn_bigru
   params: {hidden: 128, dropout: 0.2}
 train: {seed: 1, epochs: 15, batch_size: 256, lr: 0.001, loss: huber, weight_decay: 0.0001,
-  scheduler: cosine, grad_clip: 1.0, amp: true, early_stopping_patience: 4}
+  scheduler: cosine, grad_clip: 1.0, amp: false, early_stopping_patience: 4}
 wandb:
   group: r2-bigru-h128
   tags: [best-model, round2, cnn_bigru]
