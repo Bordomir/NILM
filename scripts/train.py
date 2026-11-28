@@ -3,6 +3,7 @@ Trening modelu z configu: dane -> model -> W&B -> checkpoint.
 """
 
 import argparse
+import math
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -111,6 +112,12 @@ def fit(
             grad_clip=cfg.train.grad_clip,
             amp=cfg.train.amp,
         )
+        if not math.isfinite(epoch_loss):
+            # Wagi są już zepsute; dalsze epoki i test na nich nie mają sensu
+            raise RuntimeError(
+                f"Strata {epoch_loss} w epoce {epoch} - trening się rozjechał. "
+                "Spróbuj niższego lr, train.amp: false albo train.grad_clip."
+            )
         metrics = {"epoch": epoch, "train/epoch_loss": epoch_loss, "train/epoch_seconds": time.perf_counter() - start}
         summary = f"[train] epoka {epoch}/{cfg.train.epochs}: loss {epoch_loss:.4f}"
 
