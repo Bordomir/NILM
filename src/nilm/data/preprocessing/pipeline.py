@@ -23,6 +23,7 @@ STEPS: list[Step] = [
 
 HASH_LENGTH = 10
 
+
 def compute_hash(cfg: PreprocessConfig) -> tuple[str, dict[str, Any]]:
     """
     Zwraca (hash, manifest). Manifest to wszystko, co wpływa na wynik obróbki,

@@ -18,7 +18,16 @@ from nilm.data.normalization import Normalizer
 from nilm.data.preprocessing.pipeline import run_pipeline
 from nilm.models import build_model
 from nilm.tracking import init_run
-from nilm.training import baseline_metrics, evaluate, get_device, set_seed, train_one_epoch
+from nilm.training import (
+    baseline_metrics,
+    evaluate,
+    get_device,
+    make_loss,
+    make_optimizer,
+    make_scheduler,
+    set_seed,
+    train_one_epoch,
+)
 
 
 def main() -> None:
@@ -80,14 +89,26 @@ def fit(
     checkpoint_info: dict[str, Any],
 ) -> None:
     """Pętla epok. Po każdej epoce walidacja; najlepszy model trafia do checkpoint_path."""
-    optimizer = torch.optim.Adam(model.parameters(), lr=cfg.train.lr)
+    optimizer = make_optimizer(model, cfg.train)
+    scheduler = make_scheduler(optimizer, cfg.train, steps_per_epoch=len(train_loader))
+    loss_fn = make_loss(cfg.train.loss)
     step = 0
     best_val_mae = float("inf")
+    epochs_without_improvement = 0
 
     for epoch in range(1, cfg.train.epochs + 1):
         start = time.perf_counter()
         epoch_loss, step = train_one_epoch(
-            model, train_loader, optimizer, device, step, cfg.train.log_every_steps, run.log
+            model,
+            train_loader,
+            optimizer,
+            loss_fn,
+            device,
+            step,
+            cfg.train.log_every_steps,
+            run.log,
+            scheduler=scheduler,
+            grad_clip=cfg.train.grad_clip,
         )
         metrics = {"epoch": epoch, "train/epoch_loss": epoch_loss, "train/epoch_seconds": time.perf_counter() - start}
         summary = f"[train] epoka {epoch}/{cfg.train.epochs}: loss {epoch_loss:.4f}"
@@ -110,6 +131,13 @@ def fit(
         if is_best:
             save_checkpoint(checkpoint_path, model, epoch, checkpoint_info)
             run.summary["best_epoch"] = epoch
+            epochs_without_improvement = 0
+        else:
+            epochs_without_improvement += 1
+            patience = cfg.train.early_stopping_patience
+            if patience > 0 and epochs_without_improvement >= patience:
+                print(f"[train] brak poprawy val/mae/mean od {patience} epok - koniec treningu")
+                break
 
 
 def make_loader(dataset: Dataset, cfg: ExperimentConfig, train: bool) -> DataLoader:
@@ -152,7 +180,7 @@ def log_baseline(run: Any, dataset: ConcatDataset, normalizer: Normalizer, split
 
 def save_checkpoint(path: Path, model: nn.Module, epoch: int, info: dict[str, Any]) -> None:
     """Wagi modelu + wszystko, czego trzeba, żeby go później użyć (normalizacja, config, wersja danych)."""
-    
+
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"model": model.state_dict(), "epoch": epoch, **info}, path)
 

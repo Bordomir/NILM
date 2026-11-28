@@ -11,6 +11,8 @@ WandbMode = Literal["online", "offline", "disabled"]
 # Która próbka okna jest celem: ostatnia (model działa w czasie rzeczywistym)
 # albo środkowa (seq2point; model widzi też to, co było po niej)
 TargetPosition = Literal["last", "middle"]
+LossName = Literal["mse", "huber", "l1"]
+SchedulerName = Literal["none", "cosine", "onecycle"]
 
 
 @dataclass
@@ -41,6 +43,16 @@ class TrainConfig:
     epochs: int = 10
     batch_size: int = 256
     lr: float = 1e-3
+    # Funkcja straty na znormalizowanych celach: mse | huber | l1
+    loss: LossName = "mse"
+    # Optymalizator AdamW; 0 = zwykły Adam
+    weight_decay: float = 0.0
+    # Zmiana lr w trakcie treningu: none | cosine (do 0 na końcu) | onecycle (rozgrzewka, potem spadek)
+    scheduler: SchedulerName = "none"
+    # Przycinanie normy gradientu; 0 = bez przycinania
+    grad_clip: float = 0.0
+    # Koniec treningu po tylu epokach bez poprawy val/mae/mean; 0 = zawsze wszystkie epoki
+    early_stopping_patience: int = 0
     # Procesy wczytujące dane równolegle z treningiem; 0 = w głównym procesie (łatwiejsze debugowanie)
     num_workers: int = 4
     # Co ile kroków logujemy train/loss do W&B

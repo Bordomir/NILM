@@ -36,7 +36,6 @@ def read_house_csv(path: str | Path) -> pd.DataFrame:
     df = df.set_index("Unix")
     df.index.name = "time"
 
-
     return df
 
 
