@@ -11,10 +11,16 @@ import torch
 from nilm.config import ModelConfig
 from nilm.models.base import NILMModel
 from nilm.models.cnn1d import CNN1D
+from nilm.models.cnn_bigru import CNNBiGRU
+from nilm.models.seq2point import Seq2Point
+from nilm.models.tcn import TCN
 
 # Nazwa w configu (model.name) -> klasa modelu
 MODELS: dict[str, type[NILMModel]] = {
     "cnn1d": CNN1D,
+    "seq2point": Seq2Point,
+    "tcn": TCN,
+    "cnn_bigru": CNNBiGRU,
 }
 
 

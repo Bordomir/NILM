@@ -51,6 +51,8 @@ class TrainConfig:
     scheduler: SchedulerName = "none"
     # Przycinanie normy gradientu; 0 = bez przycinania
     grad_clip: float = 0.0
+    # Mieszana precyzja bf16 na GPU: szybszy trening, wagi i strata nadal w float32
+    amp: bool = False
     # Koniec treningu po tylu epokach bez poprawy val/mae/mean; 0 = zawsze wszystkie epoki
     early_stopping_patience: int = 0
     # Procesy wczytujące dane równolegle z treningiem; 0 = w głównym procesie (łatwiejsze debugowanie)

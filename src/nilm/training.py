@@ -27,6 +27,11 @@ def get_device() -> torch.device:
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
+def autocast(device: torch.device, enabled: bool) -> torch.autocast:
+    """Mieszana precyzja bf16 (train.amp); bf16 nie wymaga skalowania straty jak float16."""
+    return torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=enabled and device.type == "cuda")
+
+
 LOSSES: dict[str, Callable[[], nn.Module]] = {
     "mse": nn.MSELoss,
     "huber": nn.HuberLoss,
@@ -69,6 +74,7 @@ def train_one_epoch(
     log: Callable[..., object],
     scheduler: torch.optim.lr_scheduler.LRScheduler | None = None,
     grad_clip: float = 0.0,
+    amp: bool = False,
 ) -> tuple[float, int]:
     """Jedna epoka. Strata (train.loss z configu) liczona na znormalizowanych danych."""
     model.train()
@@ -78,7 +84,9 @@ def train_one_epoch(
         x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
 
         optimizer.zero_grad()
-        loss = loss_fn(model(x), y)
+        with autocast(device, amp):
+            output = model(x)
+        loss = loss_fn(output.float(), y)
         loss.backward()
         if grad_clip > 0:
             nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
@@ -98,7 +106,7 @@ def train_one_epoch(
 
 @torch.no_grad()
 def predict(
-    model: nn.Module, loader: DataLoader, normalizer: Normalizer, device: torch.device
+    model: nn.Module, loader: DataLoader, normalizer: Normalizer, device: torch.device, amp: bool = False
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """
     Predykcje i cele dla całego zbioru, w watach; oba o kształcie (N, liczba_urządzeń), na CPU.
@@ -110,7 +118,9 @@ def predict(
 
     for x, y in loader:
         x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
-        predictions.append(normalizer.denormalize_targets(model(x)).clamp(min=0).cpu())
+        with autocast(device, amp):
+            output = model(x)
+        predictions.append(normalizer.denormalize_targets(output.float()).clamp(min=0).cpu())
         targets.append(normalizer.denormalize_targets(y).cpu())
 
     return torch.cat(predictions), torch.cat(targets)
@@ -123,9 +133,10 @@ def evaluate(
     device: torch.device,
     split: str,
     prefix: str = "",
+    amp: bool = False,
 ) -> dict[str, float]:
     """Wszystkie metryki z metrics.py dla jednego zbioru, np. {"val/mae/kettle": ...}."""
-    pred_w, target_w = predict(model, loader, normalizer, device)
+    pred_w, target_w = predict(model, loader, normalizer, device, amp)
     return compute_metrics(pred_w, target_w, normalizer.appliances, split, prefix)
 
 

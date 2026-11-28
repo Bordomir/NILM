@@ -63,7 +63,7 @@ def main() -> None:
         # Zbiór testowy oceniamy raz, na końcu, najlepszym modelem z walidacji
         if test_loader is not None:
             model.load_state_dict(torch.load(checkpoint_path, map_location=device)["model"])
-            test_metrics = evaluate(model, test_loader, data.normalizer, device, "test")
+            test_metrics = evaluate(model, test_loader, data.normalizer, device, "test", amp=cfg.train.amp)
             run.summary.update(test_metrics)
             print(f"[train] model test:\n{format_metrics(test_metrics)}")
 
@@ -109,6 +109,7 @@ def fit(
             run.log,
             scheduler=scheduler,
             grad_clip=cfg.train.grad_clip,
+            amp=cfg.train.amp,
         )
         metrics = {"epoch": epoch, "train/epoch_loss": epoch_loss, "train/epoch_seconds": time.perf_counter() - start}
         summary = f"[train] epoka {epoch}/{cfg.train.epochs}: loss {epoch_loss:.4f}"
@@ -117,7 +118,7 @@ def fit(
             # Bez walidacji nie da się wybrać najlepszej epoki, więc zapisujemy ostatnią
             is_best = True
         else:
-            metrics.update(evaluate(model, val_loader, normalizer, device, "val"))
+            metrics.update(evaluate(model, val_loader, normalizer, device, "val", amp=cfg.train.amp))
             val_mae = metrics["val/mae/mean"]
             summary += f", val/mae/mean {val_mae:.1f} W"
             is_best = val_mae < best_val_mae

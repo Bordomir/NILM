@@ -1,0 +1,21 @@
+# Szukanie najlepszego modelu, round1: pełny seq2point (Zhang 2018)
+# Wybór tylko po val/mae/mean; test raportujemy na końcu.
+name: r1-seq2point-w599
+preprocess: {max_gap_s: 60}
+data:
+  window_size: 599
+  target_position: middle
+  stride: 40
+  eval_stride: 10
+  appliances: [kettle, microwave, fridge_freezer]
+  train_houses: [House_3, House_4, House_9, House_12, House_15, House_17, House_19]
+  val_houses: [House_5]
+  test_houses: [House_2]
+model:
+  name: seq2point
+  params: {}
+train: {seed: 1, epochs: 15, batch_size: 256, lr: 0.001, loss: huber, weight_decay: 0.0001,
+  scheduler: cosine, grad_clip: 1.0, amp: true, early_stopping_patience: 4}
+wandb:
+  group: r1-seq2point-w599
+  tags: [best-model, round1, seq2point]
