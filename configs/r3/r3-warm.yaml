@@ -1,0 +1,37 @@
+# Runda 3 (ablacja dla rzadkich urządzeń): przepis r2 + rozgrzewka EMA
+name: r3-warm
+
+data:
+  window_size: 599
+  target: center
+  appliances: [kettle, microwave]
+  train_houses: [House_1, House_3, House_4, House_6, House_7, House_8, House_9, House_10,
+                 House_12, House_13, House_16, House_17, House_18, House_19, House_20]
+  val_houses: [House_5]
+  test_houses: [House_2, House_15]
+
+model:
+  name: seq2point
+  params: {}
+
+# Przepis rundy 2: głowica on/off z bramkowaniem, EMA, łagodne nadpróbkowanie i augmentacja
+train:
+  epochs: 30
+  steps_per_epoch: 1000
+  batch_size: 512
+  lr: 0.001
+  weight_decay: 0.0
+  on_fraction: 0.1
+  onoff_weight: 1.0
+  gated: true
+  ema_decay: 0.999
+  ema_warmup: true
+  aug_inject: 0.3
+  aug_offset_w: 300
+
+# Twarda bramka już przy walidacji, więc early stopping wybiera model po tym samym kryterium
+eval:
+  gate_threshold: 0.5
+
+wandb:
+  tags: [r3, seq2point, ablation]

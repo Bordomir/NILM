@@ -206,6 +206,19 @@ def _plot_examples(ws: WindowSet, pred: np.ndarray, windows: torch.Tensor, appli
     return fig
 
 
+def _ema_fn(decay: float, warmup: bool):
+    if not warmup:
+        return get_ema_multi_avg_fn(decay)
+
+    @torch.no_grad()
+    def update(ema_params, model_params, num_averaged):
+        n = int(num_averaged)
+        d = min(decay, (1 + n) / (10 + n))
+        torch._foreach_lerp_(ema_params, model_params, 1 - d)
+
+    return update
+
+
 def _set_seed(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -237,7 +250,7 @@ def train_appliance(cfg: ExperimentConfig, appliance: str, data_dir: Path, outpu
     n_params = sum(p.numel() for p in model.parameters())
     # Model do walidacji: EMA wag albo sam model
     ema = (
-        AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(t.ema_decay), use_buffers=True) if t.ema_decay else None
+        AveragedModel(model, multi_avg_fn=_ema_fn(t.ema_decay, t.ema_warmup), use_buffers=True) if t.ema_decay else None
     )
     eval_model = ema.module if ema is not None else model
     optimizer = torch.optim.AdamW(model.parameters(), lr=t.lr, weight_decay=t.weight_decay)

@@ -61,6 +61,9 @@ class TrainConfig:
     amp: bool = True
     # Wykładnicza średnia wag modelu (EMA); walidujemy i zapisujemy model uśredniony. 0 = wyłączona
     ema_decay: float = 0.0
+    # Rozgrzewka EMA: decay = min(ema_decay, (1 + n) / (10 + n)) po n krokach, żeby na początku
+    # uśredniony model nie był w dużej części losową inicjalizacją
+    ema_warmup: bool = False
     # Augmentacja (WindowSet.augmented_batch): prawdopodobieństwo wstrzyknięcia syntetycznego włączenia
     # urządzenia w okno, w którym jest wyłączone, i maks. losowe przesunięcie Aggregate w górę [W]
     aug_inject: float = 0.0
