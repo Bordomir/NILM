@@ -2,18 +2,28 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from nilm.config.loading import read_yaml, update_dataclass
 from nilm.config.preprocess import PreprocessConfig
 
 WandbMode = Literal["online", "offline", "disabled"]
+TargetPosition = Literal["center", "end"]
+InputNorm = Literal["global", "window"]
+LossName = Literal["mse", "mae", "huber"]
 
 
 @dataclass
 class DataConfig:
-    window_size: int = 100
+    # Długość okna w próbkach (po resample, czyli domyślnie co 8 s); nieparzysta dla target=center
+    window_size: int = 599
+    # Każde urządzenie to osobny model i osobny run W&B
     appliances: list[str] = field(default_factory=list)
+    # center: pobór w środku okna (seq2point, widzi "przyszłość"), end: w ostatniej próbce (przyczynowo)
+    target: TargetPosition = "center"
+    # global: (x - średnia) / odch. std z domów treningowych; window: dodatkowo odejmujemy średnią okna
+    input_norm: InputNorm = "global"
+    # Domy bez danego urządzenia są przy nim pomijane
     train_houses: list[str] = field(default_factory=list)
     val_houses: list[str] = field(default_factory=list)
     test_houses: list[str] = field(default_factory=list)
@@ -21,15 +31,34 @@ class DataConfig:
 
 @dataclass
 class ModelConfig:
-    name: str = "cnn1d"
+    # Nazwa z rejestru w src/nilm/models/ (MODELS)
+    name: str = "seq2point"
+    # Argumenty konstruktora modelu, np. {hidden: 128, layers: 4}
+    params: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
 class TrainConfig:
     seed: int = 42
-    epochs: int = 10
-    batch_size: int = 256
+    epochs: int = 30
+    # Epoka to steps_per_epoch losowych batchy (w domu jest kilka milionów okien, pełna epoka to za dużo)
+    steps_per_epoch: int = 1_000
+    batch_size: int = 512
     lr: float = 1e-3
+    weight_decay: float = 0.0
+    # Ułamek batcha losowany z okien, w których urządzenie jest włączone (rzadkie urządzenia, np. kettle)
+    on_fraction: float = 0.0
+    loss: LossName = "mse"
+    # Waga dodatkowej straty BCE na stan włączone/wyłączone (0 = wyłączona)
+    onoff_weight: float = 0.0
+    # gated: wynik = moc * sigmoid(logit stanu), wymaga onoff_weight > 0
+    gated: bool = False
+    # Early stopping: przerwij, gdy val/mae nie poprawia się przez tyle epok
+    patience: int = 6
+    # Walidacja po każdej epoce na co val_stride-tym oknie (szybciej); najlepszy model ocenia się na wszystkich
+    val_stride: int = 4
+    grad_clip: float = 1.0
+    amp: bool = True
 
 
 @dataclass

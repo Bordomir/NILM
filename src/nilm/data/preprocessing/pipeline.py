@@ -14,12 +14,17 @@ import pandas as pd
 
 from nilm.config import PreprocessConfig
 from nilm.data.preprocessing.io import POWER_COLS, SEGMENT_COL, read_house_csv, write_json, write_parquet
-from nilm.data.preprocessing.steps import Step
+from nilm.data.preprocessing.steps import Step, drop_short_segments, remove_spikes, resample
 
-PIPELINE_VERSION = 1  # podbij przy KAŻDEJ zmianie logiki etapu
-STEPS: list[Step] = []  # na razie pusto
+PIPELINE_VERSION = 2  # podbij przy KAŻDEJ zmianie logiki etapu
+STEPS: list[Step] = [
+    Step("remove_spikes", remove_spikes),
+    Step("resample", resample),
+    Step("drop_short_segments", drop_short_segments),
+]
 
 HASH_LENGTH = 10
+
 
 def compute_hash(cfg: PreprocessConfig) -> tuple[str, dict[str, Any]]:
     """

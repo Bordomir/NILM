@@ -47,30 +47,46 @@ def appliance_target(df: pd.DataFrame, house: HouseMeta, appliance: str) -> pd.S
 
 class NILMWindowDataset(Dataset):
     """
-    Okna stałej długości z sygnału Aggregate i pobór urządzeń w ostatniej próbce okna.
+    Okna stałej długości z sygnału Aggregate i pobór urządzeń w jednej próbce okna.
 
     Okna nie są tworzone z góry (to byłyby gigabajty na dom), tylko wycinane w __getitem__.
     Okno nigdy nie przechodzi przez granicę segmentu (dziurę w danych),
     a próbki z celem NaN są pomijane.
+
+    target_offset: pozycja próbki celu w oknie; domyślnie ostatnia (window_size - 1),
+    window_size // 2 to środek okna (seq2point).
     """
 
-    def __init__(self, aggregate: np.ndarray, targets: np.ndarray, segments: np.ndarray, window_size: int):
+    def __init__(
+        self,
+        aggregate: np.ndarray,
+        targets: np.ndarray,
+        segments: np.ndarray,
+        window_size: int,
+        target_offset: int | None = None,
+    ):
         # aggregate: (N,), targets: (N, liczba_urządzeń), segments: (N,) - wszystko w kolejności czasu
         if np.isnan(aggregate).any():
             raise ValueError("Aggregate zawiera NaN - warstwa 1 powinna je usunąć")
+        self.target_offset = window_size - 1 if target_offset is None else target_offset
+        if not 0 <= self.target_offset < window_size:
+            raise ValueError(f"target_offset musi być w [0, {window_size}), jest {self.target_offset}")
 
         self.window_size = window_size
         self.aggregate = torch.from_numpy(aggregate.astype(np.float32))
         self.targets = torch.from_numpy(targets.astype(np.float32))
-        self.ends = torch.from_numpy(self._valid_window_ends(targets, segments, window_size))
+        self.ends = torch.from_numpy(self._valid_window_ends(targets, segments, window_size, self.target_offset))
 
     @staticmethod
-    def _valid_window_ends(targets: np.ndarray, segments: np.ndarray, window_size: int) -> np.ndarray:
+    def _valid_window_ends(
+        targets: np.ndarray, segments: np.ndarray, window_size: int, target_offset: int
+    ) -> np.ndarray:
         ends = np.arange(window_size - 1, len(segments))
         # Segmenty są ciągłe i rosnące, więc ten sam numer na początku i końcu okna
         # oznacza, że całe okno leży w jednym segmencie
         same_segment = segments[ends - window_size + 1] == segments[ends]
-        has_target = ~np.isnan(targets[ends]).any(axis=1)
+        target_idx = ends - window_size + 1 + target_offset
+        has_target = ~np.isnan(targets[target_idx]).any(axis=1)
         return ends[same_segment & has_target]
 
     def __len__(self) -> int:
@@ -78,13 +94,14 @@ class NILMWindowDataset(Dataset):
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
         end = int(self.ends[idx])
+        start = end - self.window_size + 1
         # Format wejściowy dla modeli w PyTorch: (Channels=1, Length)
-        x = self.aggregate[end - self.window_size + 1 : end + 1].unsqueeze(0)
-        return x, self.targets[end]
+        x = self.aggregate[start : end + 1].unsqueeze(0)
+        return x, self.targets[start + self.target_offset]
 
 
 def build_house_dataset(
-    df: pd.DataFrame, house: HouseMeta, appliances: list[str], window_size: int
+    df: pd.DataFrame, house: HouseMeta, appliances: list[str], window_size: int, target_offset: int | None = None
 ) -> NILMWindowDataset:
     """Dataset jednego domu; dom musi mieć wszystkie podane urządzenia."""
     missing = [a for a in appliances if not house.channels_for(a)]
@@ -94,4 +111,4 @@ def build_house_dataset(
     targets = np.column_stack([appliance_target(df, house, a).to_numpy() for a in appliances])
     # Dopóki warstwa 1 nie dzieli danych na segmenty, cały dom traktujemy jako jeden segment
     segments = df[SEGMENT_COL].to_numpy() if SEGMENT_COL in df else np.zeros(len(df), dtype=np.int64)
-    return NILMWindowDataset(df["Aggregate"].to_numpy(), targets, segments, window_size)
+    return NILMWindowDataset(df["Aggregate"].to_numpy(), targets, segments, window_size, target_offset)

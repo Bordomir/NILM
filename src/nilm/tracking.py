@@ -9,6 +9,7 @@ from dataclasses import asdict
 from typing import cast, get_args
 
 import wandb
+
 from nilm.config import ExperimentConfig, WandbMode
 
 JOB_TYPES = ("train", "eval", "data", "sweep")

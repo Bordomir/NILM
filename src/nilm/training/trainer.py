@@ -1,0 +1,283 @@
+"""
+Trening i ewaluacja modelu dla jednego urządzenia; każde urządzenie z configu to osobny run W&B.
+
+Metryki logujemy jako zbiór/metryka/urządzenie (docs/wandb.md), np. val/mae/kettle.
+"""
+
+import copy
+import math
+import random
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import torch
+import torch.nn.functional as F
+import wandb
+
+from nilm.config import ExperimentConfig
+from nilm.data.appliances import ApplianceParams, appliance_params
+from nilm.data.preprocessing.metadata import HouseMeta, load_houses
+from nilm.data.preprocessing.pipeline import run_pipeline
+from nilm.models import build_model
+from nilm.tracking import init_run
+from nilm.training.data import HouseSeries, NormStats, WindowSet, load_house_series
+from nilm.training.metrics import nilm_metrics
+
+EVAL_BATCH = 4096
+LOG_EVERY = 50
+
+
+def target_offset(cfg: ExperimentConfig) -> int:
+    w = cfg.data.window_size
+    return w // 2 if cfg.data.target == "center" else w - 1
+
+
+def run_experiment(cfg: ExperimentConfig, output_dir: str | Path = "outputs") -> dict[str, dict[str, float]]:
+    """Przetwarza dane (z cache), trenuje osobny model dla każdego urządzenia, zwraca metryki testowe."""
+    if not cfg.data.appliances:
+        raise ValueError("data.appliances jest puste")
+    houses = sorted({*cfg.data.train_houses, *cfg.data.val_houses, *cfg.data.test_houses})
+    data_dir = run_pipeline(cfg.preprocess, houses=houses)
+    results = {}
+    for appliance in cfg.data.appliances:
+        results[appliance] = train_appliance(cfg, appliance, data_dir, Path(output_dir))
+    return results
+
+
+def _load_split(
+    names: list[str], meta: dict[str, HouseMeta], appliance: str, data_dir: Path, split: str
+) -> list[HouseSeries]:
+    usable = [n for n in names if meta[n].channels_for(appliance)]
+    skipped = sorted(set(names) - set(usable))
+    if skipped:
+        print(f"[{split}] {appliance}: pomijam domy bez tego urządzenia: {skipped}")
+    return [load_house_series(data_dir, meta[n], appliance) for n in usable]
+
+
+def _run_cfg(cfg: ExperimentConfig, appliance: str) -> ExperimentConfig:
+    """Kopia configu dla runa jednego urządzenia (taka trafia do W&B)."""
+    run_cfg = copy.deepcopy(cfg)
+    run_cfg.data.appliances = [appliance]
+    base = cfg.name or cfg.model.name
+    run_cfg.name = f"{base}-{appliance}"
+    run_cfg.wandb.group = cfg.wandb.group or base
+    run_cfg.wandb.tags = sorted({*cfg.wandb.tags, appliance, cfg.model.name})
+    return run_cfg
+
+
+def _predict(model: torch.nn.Module, ws: WindowSet, gated: bool, amp: bool, stride: int = 1):
+    """Przewidywania [W] dla okien zbioru (co stride-te okno) i prawdziwe wartości [W]."""
+    model.eval()
+    preds, trues, losses, windows_all = [], [], [], []
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=amp):
+        for windows in ws.sequential(EVAL_BATCH, stride):
+            x, y = ws.batch(windows)
+            out = model(x).float()
+            p = _output_to_power(out, gated)
+            losses.append(F.mse_loss(p, y, reduction="sum"))
+            t = ws.target_idx[windows]
+            limit = torch.clamp(ws.aggregate_raw[t], max=ws.params.max_power)
+            preds.append(torch.minimum((p * ws.stats.target_scale).clamp(min=0), limit))
+            trues.append(ws.target_raw[t])
+            windows_all.append(windows)
+    model.train()
+    n = sum(len(w) for w in windows_all)
+    return (
+        torch.cat(preds).cpu().numpy(),
+        torch.cat(trues).cpu().numpy(),
+        torch.cat(windows_all),
+        float(torch.stack(losses).sum()) / n,
+    )
+
+
+def _output_to_power(out: torch.Tensor, gated: bool) -> torch.Tensor:
+    power = out[:, 0]
+    return power * torch.sigmoid(out[:, 1]) if gated else power
+
+
+def _evaluate(model, ws: WindowSet, cfg: ExperimentConfig, appliance: str, split: str, stride: int = 1):
+    pred, true, windows, loss = _predict(model, ws, cfg.train.gated, cfg.train.amp, stride)
+    metrics = {f"{split}/{k}/{appliance}": v for k, v in nilm_metrics(pred, true, ws.params.on_threshold).items()}
+    metrics[f"{split}/loss"] = loss
+    houses = ws.house_of_window[windows].cpu().numpy()
+    per_house = {
+        name: nilm_metrics(pred[houses == i], true[houses == i], ws.params.on_threshold)
+        for i, name in enumerate(ws.house_names)
+    }
+    return metrics, per_house, (pred, true, windows)
+
+
+def _loss(out: torch.Tensor, y: torch.Tensor, cfg: ExperimentConfig, on_level: float) -> torch.Tensor:
+    t = cfg.train
+    p = _output_to_power(out, t.gated)
+    if t.loss == "mse":
+        loss = F.mse_loss(p, y)
+    elif t.loss == "mae":
+        loss = F.l1_loss(p, y)
+    else:
+        loss = F.huber_loss(p, y, delta=0.1)
+    if t.onoff_weight > 0:
+        loss = loss + t.onoff_weight * F.binary_cross_entropy_with_logits(out[:, 1], (y >= on_level).float())
+    return loss
+
+
+def _lr_lambda(total_steps: int, warmup: int):
+    def f(step: int) -> float:
+        if step < warmup:
+            return (step + 1) / warmup
+        progress = (step - warmup) / max(total_steps - warmup, 1)
+        return 0.05 + 0.95 * 0.5 * (1 + math.cos(math.pi * min(progress, 1.0)))
+
+    return f
+
+
+def _plot_examples(ws: WindowSet, pred: np.ndarray, windows: torch.Tensor, appliance: str, n: int = 4, seed: int = 0):
+    """Kilka fragmentów (ok. 3 h) wokół losowych włączeń urządzenia w zbiorze testowym."""
+    t_idx = ws.target_idx[windows].cpu().numpy()
+    agg = ws.aggregate_raw[ws.target_idx[windows]].cpu().numpy()
+    true = ws.target_raw[ws.target_idx[windows]].cpu().numpy()
+    on = np.flatnonzero(true >= ws.params.on_threshold)
+    if len(on) == 0:
+        return None
+    rng = np.random.default_rng(seed)
+    half = 675  # 675 próbek * 8 s = 1,5 h w każdą stronę
+    fig, axes = plt.subplots(n, 1, figsize=(12, 2.6 * n))
+    for ax, centre in zip(np.atleast_1d(axes), rng.choice(on, size=min(n, len(on)), replace=False), strict=False):
+        sl = slice(max(centre - half, 0), centre + half)
+        x = t_idx[sl] - t_idx[centre]
+        ax.plot(x, agg[sl], color="0.75", lw=0.8, label="aggregate")
+        ax.plot(x, true[sl], color="tab:blue", lw=1.2, label="prawda")
+        ax.plot(x, pred[sl], color="tab:orange", lw=1.2, label="predykcja")
+        ax.set_ylim(0, max(ws.params.max_power, true[sl].max()) * 1.1)
+        ax.set_xlabel("próbki (8 s) od włączenia")
+    np.atleast_1d(axes)[0].legend(loc="upper right")
+    np.atleast_1d(axes)[0].set_title(appliance)
+    fig.tight_layout()
+    return fig
+
+
+def _set_seed(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+
+def train_appliance(cfg: ExperimentConfig, appliance: str, data_dir: Path, output_dir: Path) -> dict[str, float]:
+    run_cfg = _run_cfg(cfg, appliance)
+    params: ApplianceParams = appliance_params(appliance)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    _set_seed(cfg.train.seed)
+    t = cfg.train
+
+    meta = load_houses()
+    train_s = _load_split(cfg.data.train_houses, meta, appliance, data_dir, "train")
+    val_s = _load_split(cfg.data.val_houses, meta, appliance, data_dir, "val")
+    test_s = _load_split(cfg.data.test_houses, meta, appliance, data_dir, "test")
+    if not train_s or not val_s:
+        raise ValueError(f"{appliance}: brak domów treningowych lub walidacyjnych z tym urządzeniem")
+
+    stats = NormStats.from_series(train_s, params)
+    offset = target_offset(cfg)
+    make = lambda s: WindowSet(s, cfg.data.window_size, offset, stats, params, cfg.data.input_norm, device)  # noqa: E731
+    train_ws, val_ws = make(train_s), make(val_s)
+    test_ws = make(test_s) if test_s else None
+    del train_s, val_s, test_s
+
+    model = build_model(cfg.model, cfg.data.window_size, offset).to(device)
+    n_params = sum(p.numel() for p in model.parameters())
+    optimizer = torch.optim.AdamW(model.parameters(), lr=t.lr, weight_decay=t.weight_decay)
+    total_steps = t.epochs * t.steps_per_epoch
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, _lr_lambda(total_steps, max(total_steps // 50, 1)))
+    generator = torch.Generator(device=device).manual_seed(t.seed)
+    on_level = params.on_threshold / stats.target_scale
+
+    run = init_run(run_cfg, "train", data_hash=data_dir.name)
+    run.config.update(
+        {
+            "norm_stats": asdict(stats),
+            "n_params": n_params,
+            "train_windows": len(train_ws),
+            "train_on_ratio": train_ws.on_ratio,
+            "train_houses_used": train_ws.house_names,
+            "val_houses_used": val_ws.house_names,
+            "test_houses_used": test_ws.house_names if test_ws else [],
+        }
+    )
+    print(
+        f"[train] {run_cfg.name}: {n_params / 1e6:.2f}M parametrów, {len(train_ws) / 1e6:.1f}M okien "
+        f"treningowych ({train_ws.on_ratio:.1%} włączone), val {len(val_ws) / 1e6:.1f}M"
+    )
+
+    ckpt_dir = output_dir / f"{run_cfg.name}-{run.id}"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    ckpt_path = ckpt_dir / "best.pt"
+    monitor = f"val/mae/{appliance}"
+    best, best_epoch, step = float("inf"), -1, 0
+
+    for epoch in range(t.epochs):
+        start, running = time.perf_counter(), []
+        for _ in range(t.steps_per_epoch):
+            x, y = train_ws.batch(train_ws.sample(t.batch_size, t.on_fraction, generator))
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=t.amp):
+                out = model(x).float()
+            loss = _loss(out, y, cfg, on_level)
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            if t.grad_clip > 0:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), t.grad_clip)
+            optimizer.step()
+            scheduler.step()
+            running.append(loss.detach())
+            step += 1
+            if step % LOG_EVERY == 0:
+                run.log(
+                    {"train/loss": float(torch.stack(running[-LOG_EVERY:]).mean()), "lr": scheduler.get_last_lr()[0]},
+                    step=step,
+                )
+
+        train_time = time.perf_counter() - start
+        val_metrics, _, _ = _evaluate(model, val_ws, cfg, appliance, "val", stride=t.val_stride)
+        improved = val_metrics[monitor] < best
+        if improved:
+            best, best_epoch = val_metrics[monitor], epoch
+            torch.save({"model": model.state_dict(), "config": asdict(run_cfg), "norm_stats": asdict(stats)}, ckpt_path)
+        run.log({**val_metrics, "epoch": epoch, "epoch_seconds": train_time}, step=step)
+        print(
+            f"  epoka {epoch:2d}  train/loss {float(torch.stack(running).mean()):.5f}  "
+            f"{monitor} {val_metrics[monitor]:7.2f}  val/f1 {val_metrics[f'val/f1/{appliance}']:.3f}  "
+            f"({train_time:.0f}s){'  *' if improved else ''}"
+        )
+        if epoch - best_epoch >= t.patience:
+            print(f"  early stopping: brak poprawy {monitor} od {t.patience} epok")
+            break
+
+    model.load_state_dict(torch.load(ckpt_path, map_location=device)["model"])
+    run.summary["best_epoch"] = best_epoch
+    run.summary[f"best/{monitor}"] = best
+    results: dict[str, float] = {}
+
+    # Pełna walidacja (bez stride) najlepszego modelu
+    val_metrics, _, _ = _evaluate(model, val_ws, cfg, appliance, "val_full")
+    results.update(val_metrics)
+    if test_ws is not None:
+        test_metrics, per_house, (pred, _, windows) = _evaluate(model, test_ws, cfg, appliance, "test")
+        results.update(test_metrics)
+        table = wandb.Table(columns=["house", *next(iter(per_house.values())).keys()])
+        for house, m in per_house.items():
+            table.add_data(house, *m.values())
+        run.log({"test/per_house": table}, step=step)
+        fig = _plot_examples(test_ws, pred, windows, appliance, seed=t.seed)
+        if fig is not None:
+            run.log({f"test/examples/{appliance}": wandb.Image(fig)}, step=step)
+            plt.close(fig)
+    for k, v in results.items():
+        run.summary[k] = v
+    print("  " + "  ".join(f"{k} {v:.4g}" for k, v in results.items() if k.startswith("test/")))
+    run.finish()
+    return results
