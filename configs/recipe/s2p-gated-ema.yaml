@@ -1,0 +1,35 @@
+# Baseline + on_fraction 0.3 + głowica on/off z bramkowaniem mocy + EMA wag
+name: s2p-gated-ema
+
+# Obróbka danych: zmiana tej sekcji = inne przetworzone dane (nowy hash w data/processed/)
+preprocess: {}
+
+data:
+  window_size: 599  # próbki po 8 s, ok. 80 min
+  target: center
+  appliances: [kettle, microwave, fridge_freezer, dishwasher, washing_machine]
+  # Podział domów (propozycja, do potwierdzenia w zespole):
+  # - val/test: domy, które mają wszystkie 5 urządzeń, żeby jeden podział działał dla każdego z nich,
+  # - pominięte: House_11 i House_21 (panele słoneczne zaburzają Aggregate),
+  # - domy bez danego urządzenia są przy nim pomijane automatycznie.
+  train_houses: [House_1, House_3, House_4, House_6, House_7, House_8, House_9, House_10,
+                 House_12, House_13, House_16, House_17, House_18, House_19, House_20]
+  val_houses: [House_5]
+  test_houses: [House_2, House_15]
+
+model:
+  name: seq2point
+
+train:
+  seed: 42
+  epochs: 30
+  steps_per_epoch: 1000
+  batch_size: 512
+  lr: 0.001
+  on_fraction: 0.3
+  onoff_weight: 1.0
+  gated: true
+  ema_decay: 0.999
+
+wandb:
+  tags: [recipe, seq2point]

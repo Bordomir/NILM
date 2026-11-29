@@ -59,6 +59,8 @@ class TrainConfig:
     val_stride: int = 4
     grad_clip: float = 1.0
     amp: bool = True
+    # Wykładnicza średnia wag modelu (EMA); walidujemy i zapisujemy model uśredniony. 0 = wyłączona
+    ema_decay: float = 0.0
 
 
 @dataclass

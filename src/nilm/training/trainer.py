@@ -18,8 +18,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import torch.nn.functional as F
-import wandb
+from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 
+import wandb
 from nilm.config import ExperimentConfig
 from nilm.data.appliances import ApplianceParams, appliance_params
 from nilm.data.preprocessing.metadata import HouseMeta, load_houses
@@ -191,6 +192,11 @@ def train_appliance(cfg: ExperimentConfig, appliance: str, data_dir: Path, outpu
 
     model = build_model(cfg.model, cfg.data.window_size, offset).to(device)
     n_params = sum(p.numel() for p in model.parameters())
+    # Model do walidacji: EMA wag albo sam model
+    ema = (
+        AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(t.ema_decay), use_buffers=True) if t.ema_decay else None
+    )
+    eval_model = ema.module if ema is not None else model
     optimizer = torch.optim.AdamW(model.parameters(), lr=t.lr, weight_decay=t.weight_decay)
     total_steps = t.epochs * t.steps_per_epoch
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, _lr_lambda(total_steps, max(total_steps // 50, 1)))
@@ -232,6 +238,8 @@ def train_appliance(cfg: ExperimentConfig, appliance: str, data_dir: Path, outpu
             if t.grad_clip > 0:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), t.grad_clip)
             optimizer.step()
+            if ema is not None:
+                ema.update_parameters(model)
             scheduler.step()
             running.append(loss.detach())
             step += 1
@@ -242,11 +250,13 @@ def train_appliance(cfg: ExperimentConfig, appliance: str, data_dir: Path, outpu
                 )
 
         train_time = time.perf_counter() - start
-        val_metrics, _, _ = _evaluate(model, val_ws, cfg, appliance, "val", stride=t.val_stride)
+        val_metrics, _, _ = _evaluate(eval_model, val_ws, cfg, appliance, "val", stride=t.val_stride)
         improved = val_metrics[monitor] < best
         if improved:
             best, best_epoch = val_metrics[monitor], epoch
-            torch.save({"model": model.state_dict(), "config": asdict(run_cfg), "norm_stats": asdict(stats)}, ckpt_path)
+            torch.save(
+                {"model": eval_model.state_dict(), "config": asdict(run_cfg), "norm_stats": asdict(stats)}, ckpt_path
+            )
         run.log({**val_metrics, "epoch": epoch, "epoch_seconds": train_time}, step=step)
         print(
             f"  epoka {epoch:2d}  train/loss {float(torch.stack(running).mean()):.5f}  "
