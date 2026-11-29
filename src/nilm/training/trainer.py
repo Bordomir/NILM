@@ -229,7 +229,11 @@ def train_appliance(cfg: ExperimentConfig, appliance: str, data_dir: Path, outpu
     for epoch in range(t.epochs):
         start, running = time.perf_counter(), []
         for _ in range(t.steps_per_epoch):
-            x, y = train_ws.batch(train_ws.sample(t.batch_size, t.on_fraction, generator))
+            windows = train_ws.sample(t.batch_size, t.on_fraction, generator)
+            if t.aug_inject > 0 or t.aug_offset_w > 0:
+                x, y = train_ws.augmented_batch(windows, t.aug_inject, t.aug_offset_w, generator)
+            else:
+                x, y = train_ws.batch(windows)
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=t.amp):
                 out = model(x).float()
             loss = _loss(out, y, cfg, on_level)

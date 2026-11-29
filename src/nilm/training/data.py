@@ -109,10 +109,44 @@ class WindowSet:
     def batch(self, windows: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """windows: numery okien (B,) -> (x (B, 1, W), y (B,)) w jednostkach znormalizowanych."""
         t = self.target_idx[windows]
+        return self._finalize(self.aggregate[t[:, None] + self._offsets], self.target_raw[t])
+
+    def augmented_batch(
+        self, windows: torch.Tensor, inject_prob: float, offset_w: float, generator: torch.Generator
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Batch treningowy z augmentacją:
+
+        - inject_prob: w oknach, gdzie urządzenie jest wyłączone, z tym prawdopodobieństwem dodajemy
+          do Aggregate i do celu przebieg urządzenia z losowego okna "on" (przesunięty losowo w czasie),
+          czyli syntetyczne włączenie na tle innego domu/momentu,
+        - offset_w: do Aggregate dodajemy stałą z U(0, offset_w) [W] (inne obciążenie bazowe domu).
+        """
+        t = self.target_idx[windows]
         x = self.aggregate[t[:, None] + self._offsets]
+        y = self.target_raw[t]
+        b, n = len(windows), len(self.target_raw)
+        rand = lambda: torch.rand(b, device=self.device, generator=generator)  # noqa: E731
+
+        if inject_prob > 0 and len(self.on_windows):
+            own = self.target_raw[t[:, None] + self._offsets]
+            quiet = own.amax(dim=1) < self.params.on_threshold
+            do = quiet & (rand() < inject_prob)
+            src = self.on_windows[torch.randint(len(self.on_windows), (b,), device=self.device, generator=generator)]
+            shift = ((rand() - 0.5) * self.window_size).long()
+            src_idx = (self.target_idx[src] + shift)[:, None] + self._offsets
+            trace = self.target_raw[src_idx.clamp(0, n - 1)] * do[:, None]
+            x = x + trace / self.stats.agg_std
+            y = y + trace[:, self.target_offset]
+
+        if offset_w > 0:
+            x = x + (rand() * offset_w / self.stats.agg_std)[:, None]
+        return self._finalize(x, y)
+
+    def _finalize(self, x: torch.Tensor, y_watts: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         if self.input_norm == "window":
             x = x - x.mean(dim=1, keepdim=True)
-        y = self.target_raw[t].clamp(0, self.params.max_power) / self.stats.target_scale
+        y = y_watts.clamp(0, self.params.max_power) / self.stats.target_scale
         return x.unsqueeze(1), y
 
     def sample(self, batch_size: int, on_fraction: float, generator: torch.Generator) -> torch.Tensor:
