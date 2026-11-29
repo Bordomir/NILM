@@ -1,5 +1,6 @@
-# Konwolucja + BiGRU (stride 3 skraca sekwencję do 200 kroków)
-name: rnn-w599
+# Runda 2: Konwolucja + BiGRU, okno 599 (ok. 80 min)
+name: r2-rnn
+
 data:
   window_size: 599
   target: center
@@ -8,13 +9,28 @@ data:
                  House_12, House_13, House_16, House_17, House_18, House_19, House_20]
   val_houses: [House_5]
   test_houses: [House_2, House_15]
+
 model:
   name: rnn
   params: {conv_channels: 32, hidden: 128, layers: 2, cell: gru, stride: 3, dropout: 0.1}
+
+# Przepis rundy 2: głowica on/off z bramkowaniem, EMA, łagodne nadpróbkowanie i augmentacja
 train:
   epochs: 30
   steps_per_epoch: 1000
   batch_size: 512
   lr: 0.001
+  weight_decay: 0.0
+  on_fraction: 0.1
+  onoff_weight: 1.0
+  gated: true
+  ema_decay: 0.999
+  aug_inject: 0.3
+  aug_offset_w: 300
+
+# Twarda bramka już przy walidacji, więc early stopping wybiera model po tym samym kryterium
+eval:
+  gate_threshold: 0.5
+
 wandb:
-  tags: [arch]
+  tags: [r2, rnn]

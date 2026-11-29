@@ -31,6 +31,7 @@ from nilm.training.data import HouseSeries, NormStats, WindowSet, load_house_ser
 from nilm.training.metrics import nilm_metrics
 
 EVAL_BATCH = 4096
+torch.backends.cudnn.benchmark = True
 LOG_EVERY = 50
 
 
