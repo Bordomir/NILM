@@ -6,6 +6,7 @@ Importujemy z nilm.config, a nie z podmodułów; podział na pliki jest szczegó
 
 from nilm.config.experiment import (
     DataConfig,
+    EvalConfig,
     ExperimentConfig,
     InputNorm,
     LossName,
@@ -20,6 +21,7 @@ from nilm.config.preprocess import PreprocessConfig
 
 __all__ = [
     "DataConfig",
+    "EvalConfig",
     "ExperimentConfig",
     "InputNorm",
     "LossName",

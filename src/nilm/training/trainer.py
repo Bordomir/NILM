@@ -8,7 +8,7 @@ import copy
 import math
 import random
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import matplotlib
@@ -51,7 +51,7 @@ def run_experiment(cfg: ExperimentConfig, output_dir: str | Path = "outputs") ->
     return results
 
 
-def _load_split(
+def load_split(
     names: list[str], meta: dict[str, HouseMeta], appliance: str, data_dir: Path, split: str
 ) -> list[HouseSeries]:
     usable = [n for n in names if meta[n].channels_for(appliance)]
@@ -72,28 +72,51 @@ def _run_cfg(cfg: ExperimentConfig, appliance: str) -> ExperimentConfig:
     return run_cfg
 
 
-def _predict(model: torch.nn.Module, ws: WindowSet, gated: bool, amp: bool, stride: int = 1):
-    """Przewidywania [W] dla okien zbioru (co stride-te okno) i prawdziwe wartości [W]."""
+@dataclass
+class Predictions:
+    """Surowe wyjście modelu dla okien zbioru, w watach (przed post-processingiem)."""
+
+    power: np.ndarray  # głowica mocy bez bramki [W]
+    prob_on: np.ndarray  # sigmoid głowicy on/off
+    gated_power: np.ndarray  # power * prob_on [W]
+    true: np.ndarray  # prawdziwy pobór [W] (bez przycinania)
+    windows: torch.Tensor  # numery okien
+    loss: float  # MSE w skali celu, liczony jak w treningu
+
+
+def predict(model: torch.nn.Module, ws: WindowSet, gated: bool, amp: bool, stride: int = 1) -> Predictions:
+    """
+    Przewidywania dla okien zbioru (co stride-te okno).
+
+    Moc przycinamy do [0, min(max_power, Aggregate)] dopiero po bramkowaniu, tak jak w treningu:
+    głowica mocy modelu gated przy wyłączonym urządzeniu może zwracać dowolne wartości.
+    """
     model.eval()
-    preds, trues, losses, windows_all = [], [], [], []
+    power, gated_power, prob, true, windows_all, losses = [], [], [], [], [], []
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=amp):
         for windows in ws.sequential(EVAL_BATCH, stride):
             x, y = ws.batch(windows)
             out = model(x).float()
-            p = _output_to_power(out, gated)
-            losses.append(F.mse_loss(p, y, reduction="sum"))
+            losses.append(F.mse_loss(_output_to_power(out, gated), y, reduction="sum"))
             t = ws.target_idx[windows]
             limit = torch.clamp(ws.aggregate_raw[t], max=ws.params.max_power)
-            preds.append(torch.minimum((p * ws.stats.target_scale).clamp(min=0), limit))
-            trues.append(ws.target_raw[t])
+            p_on = torch.sigmoid(out[:, 1])
+            raw = out[:, 0] * ws.stats.target_scale
+            power.append(torch.minimum(raw.clamp(min=0), limit))
+            gated_power.append(torch.minimum((raw * p_on).clamp(min=0), limit))
+            prob.append(p_on)
+            true.append(ws.target_raw[t])
             windows_all.append(windows)
     model.train()
-    n = sum(len(w) for w in windows_all)
-    return (
-        torch.cat(preds).cpu().numpy(),
-        torch.cat(trues).cpu().numpy(),
-        torch.cat(windows_all),
-        float(torch.stack(losses).sum()) / n,
+    windows = torch.cat(windows_all)
+    cpu = lambda xs: torch.cat(xs).cpu().numpy()  # noqa: E731
+    return Predictions(
+        power=cpu(power),
+        prob_on=cpu(prob),
+        gated_power=cpu(gated_power),
+        true=cpu(true),
+        windows=windows,
+        loss=float(torch.stack(losses).sum()) / len(windows),
     )
 
 
@@ -102,16 +125,35 @@ def _output_to_power(out: torch.Tensor, gated: bool) -> torch.Tensor:
     return power * torch.sigmoid(out[:, 1]) if gated else power
 
 
-def _evaluate(model, ws: WindowSet, cfg: ExperimentConfig, appliance: str, split: str, stride: int = 1):
-    pred, true, windows, loss = _predict(model, ws, cfg.train.gated, cfg.train.amp, stride)
-    metrics = {f"{split}/{k}/{appliance}": v for k, v in nilm_metrics(pred, true, ws.params.on_threshold).items()}
-    metrics[f"{split}/loss"] = loss
-    houses = ws.house_of_window[windows].cpu().numpy()
+def postprocess(pred: Predictions, cfg: ExperimentConfig) -> np.ndarray:
+    """Końcowa moc [W] wg cfg.eval (twarda bramka, zerowanie małych wartości)."""
+    e = cfg.eval
+    if e.gate_threshold is not None:
+        out = np.where(pred.prob_on >= e.gate_threshold, pred.power, 0.0)
+    else:
+        out = pred.gated_power if cfg.train.gated else pred.power
+    if e.min_power_w > 0:
+        out = np.where(out >= e.min_power_w, out, 0.0)
+    return out
+
+
+def evaluate(
+    model, ws: WindowSet, cfg: ExperimentConfig, appliance: str, split: str, stride: int = 1
+) -> tuple[dict[str, float], dict[str, dict[str, float]], np.ndarray, torch.Tensor]:
+    """Metryki zbioru (split/metryka/urządzenie), metryki per dom, końcowe przewidywania i numery okien."""
+    p = predict(model, ws, cfg.train.gated, cfg.train.amp, stride)
+    return (*score(p, ws, cfg, appliance, split), postprocess(p, cfg), p.windows)
+
+
+def score(p: Predictions, ws: WindowSet, cfg: ExperimentConfig, appliance: str, split: str):
+    pred, thr = postprocess(p, cfg), ws.params.on_threshold
+    metrics = {f"{split}/{k}/{appliance}": v for k, v in nilm_metrics(pred, p.true, thr).items()}
+    metrics[f"{split}/loss"] = p.loss
+    houses = ws.house_of_window[p.windows].cpu().numpy()
     per_house = {
-        name: nilm_metrics(pred[houses == i], true[houses == i], ws.params.on_threshold)
-        for i, name in enumerate(ws.house_names)
+        name: nilm_metrics(pred[houses == i], p.true[houses == i], thr) for i, name in enumerate(ws.house_names)
     }
-    return metrics, per_house, (pred, true, windows)
+    return metrics, per_house
 
 
 def _loss(out: torch.Tensor, y: torch.Tensor, cfg: ExperimentConfig, on_level: float) -> torch.Tensor:
@@ -177,9 +219,9 @@ def train_appliance(cfg: ExperimentConfig, appliance: str, data_dir: Path, outpu
     t = cfg.train
 
     meta = load_houses()
-    train_s = _load_split(cfg.data.train_houses, meta, appliance, data_dir, "train")
-    val_s = _load_split(cfg.data.val_houses, meta, appliance, data_dir, "val")
-    test_s = _load_split(cfg.data.test_houses, meta, appliance, data_dir, "test")
+    train_s = load_split(cfg.data.train_houses, meta, appliance, data_dir, "train")
+    val_s = load_split(cfg.data.val_houses, meta, appliance, data_dir, "val")
+    test_s = load_split(cfg.data.test_houses, meta, appliance, data_dir, "test")
     if not train_s or not val_s:
         raise ValueError(f"{appliance}: brak domów treningowych lub walidacyjnych z tym urządzeniem")
 
@@ -254,7 +296,7 @@ def train_appliance(cfg: ExperimentConfig, appliance: str, data_dir: Path, outpu
                 )
 
         train_time = time.perf_counter() - start
-        val_metrics, _, _ = _evaluate(eval_model, val_ws, cfg, appliance, "val", stride=t.val_stride)
+        val_metrics, _, _, _ = evaluate(eval_model, val_ws, cfg, appliance, "val", stride=t.val_stride)
         improved = val_metrics[monitor] < best
         if improved:
             best, best_epoch = val_metrics[monitor], epoch
@@ -277,10 +319,10 @@ def train_appliance(cfg: ExperimentConfig, appliance: str, data_dir: Path, outpu
     results: dict[str, float] = {}
 
     # Pełna walidacja (bez stride) najlepszego modelu
-    val_metrics, _, _ = _evaluate(model, val_ws, cfg, appliance, "val_full")
+    val_metrics, _, _, _ = evaluate(model, val_ws, cfg, appliance, "val_full")
     results.update(val_metrics)
     if test_ws is not None:
-        test_metrics, per_house, (pred, _, windows) = _evaluate(model, test_ws, cfg, appliance, "test")
+        test_metrics, per_house, pred, windows = evaluate(model, test_ws, cfg, appliance, "test")
         results.update(test_metrics)
         table = wandb.Table(columns=["house", *next(iter(per_house.values())).keys()])
         for house, m in per_house.items():

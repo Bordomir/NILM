@@ -68,6 +68,17 @@ class TrainConfig:
 
 
 @dataclass
+class EvalConfig:
+    """Post-processing przewidywań przy walidacji i teście (nie wpływa na trening)."""
+
+    # Twarda bramka: moc = 0, gdy P(włączone) < gate_threshold; wtedy moc bierzemy z głowicy mocy
+    # bez mnożenia przez sigmoid. None = bez twardej bramki. Ma sens tylko przy onoff_weight > 0
+    gate_threshold: float | None = None
+    # Przewidywania poniżej tej mocy [W] zerujemy (drobne "wycieki" energii przy wyłączonym urządzeniu)
+    min_power_w: float = 0.0
+
+
+@dataclass
 class WandbConfig:
     # Wspólne miejsce logowania dla całego zespołu - nie zmieniać lokalnie
     entity: str = "DL_NILM"
@@ -88,6 +99,7 @@ class ExperimentConfig:
     data: DataConfig = field(default_factory=DataConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
+    eval: EvalConfig = field(default_factory=EvalConfig)
     wandb: WandbConfig = field(default_factory=WandbConfig)
 
 
