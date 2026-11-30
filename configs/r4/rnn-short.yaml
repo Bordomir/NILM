@@ -1,0 +1,36 @@
+# Runda 4: Konwolucja + BiGRU, okno 599; krótkie włączenia: bez augmentacji (ablacja r3: augmentacja szkodzi)
+name: r4-rnn
+
+data:
+  window_size: 599
+  target: center
+  appliances: [kettle, microwave]
+  train_houses: [House_1, House_3, House_4, House_6, House_7, House_8, House_9, House_10,
+                 House_12, House_13, House_16, House_17, House_18, House_19, House_20]
+  val_houses: [House_5]
+  test_houses: [House_2, House_15]
+
+model:
+  name: rnn
+  params: {conv_channels: 32, hidden: 128, layers: 2, cell: gru, stride: 3, dropout: 0.1}
+
+# Przepis r2 + rozgrzewka EMA (bez niej early stopping wybierał modele z epoki 0-1)
+train:
+  epochs: 30
+  steps_per_epoch: 1000
+  batch_size: 512
+  lr: 0.001
+  weight_decay: 0.0
+  on_fraction: 0.1
+  onoff_weight: 1.0
+  gated: true
+  ema_decay: 0.999
+  ema_warmup: true
+  aug_inject: 0.0
+  aug_offset_w: 0
+
+eval:
+  gate_threshold: 0.5
+
+wandb:
+  tags: [r4, rnn]
