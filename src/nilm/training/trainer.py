@@ -214,7 +214,13 @@ def _ema_fn(decay: float, warmup: bool):
     def update(ema_params, model_params, num_averaged):
         n = int(num_averaged)
         d = min(decay, (1 + n) / (10 + n))
-        torch._foreach_lerp_(ema_params, model_params, 1 - d)
+        floats = [(e, m) for e, m in zip(ema_params, model_params, strict=True) if e.is_floating_point()]
+        if floats:
+            torch._foreach_lerp_([e for e, _ in floats], [m for _, m in floats], 1 - d)
+        # Bufory całkowite (np. num_batches_tracked w BatchNorm) kopiujemy bez uśredniania
+        for e, m in zip(ema_params, model_params, strict=True):
+            if not e.is_floating_point():
+                e.copy_(m)
 
     return update
 
