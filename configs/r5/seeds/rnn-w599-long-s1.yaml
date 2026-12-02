@@ -1,0 +1,41 @@
+# Powtórka zwycięskiego okna (wybór po walidacji v2) z innym seedem
+# Runda 5: BiGRU, okno 599; podział v2 (walidacja na domach 5 i 9 zamiast samego 5,
+# żeby wybór modelu mniej zależał od jednego domu). Dłuższy trening niż r4 (tam BiGRU
+# poprawiał się jeszcze w ostatniej epoce).
+name: r5-rnn-w599-s1
+
+data:
+  window_size: 599
+  target: center
+  appliances: [washing_machine]
+  train_houses: [House_1, House_3, House_4, House_6, House_7, House_8, House_10,
+                 House_12, House_13, House_16, House_17, House_18, House_19, House_20]
+  val_houses: [House_5, House_9]
+  test_houses: [House_2, House_15]
+
+model:
+  name: rnn
+  params: {conv_channels: 32, hidden: 128, layers: 2, cell: gru, stride: 3, dropout: 0.1}
+
+# Przepis r4: rozgrzewka EMA; augmentacja tylko dla urządzeń o długim cyklu
+train:
+  seed: 1
+  epochs: 40
+  patience: 8
+  steps_per_epoch: 1000
+  batch_size: 512
+  lr: 0.001
+  weight_decay: 0.0
+  on_fraction: 0.1
+  onoff_weight: 1.0
+  gated: true
+  ema_decay: 0.999
+  ema_warmup: true
+  aug_inject: 0.3
+  aug_offset_w: 300
+
+eval:
+  gate_threshold: 0.5
+
+wandb:
+  tags: [r5, seeds, rnn, split-v2, w599]
