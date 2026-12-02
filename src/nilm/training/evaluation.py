@@ -6,10 +6,12 @@ po walidacji (val/mae), test tylko raportujemy, żeby nie dopasowywać się do d
 """
 
 import copy
+import functools
 import itertools
 from dataclasses import asdict
 from pathlib import Path
 
+import numpy as np
 import torch
 
 import wandb
@@ -21,7 +23,7 @@ from nilm.data.preprocessing.pipeline import run_pipeline
 from nilm.models import build_model
 from nilm.tracking import init_run
 from nilm.training.data import NormStats, WindowSet
-from nilm.training.trainer import load_split, predict, score, target_offset
+from nilm.training.trainer import Predictions, load_split, predict, score, target_offset
 
 GATE_THRESHOLDS = [None, 0.3, 0.5, 0.7]
 MIN_POWER_FRACTIONS = [0.0, 0.25, 0.5]  # ułamek progu on_threshold urządzenia
@@ -37,21 +39,67 @@ def load_checkpoint(path: str | Path, device: torch.device):
     return cfg, stats, model
 
 
-def evaluate_checkpoint(path: str | Path, log: bool = True) -> dict[str, float]:
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    cfg, stats, model = load_checkpoint(path, device)
-    appliance = cfg.data.appliances[0]
-    params = appliance_params(appliance)
-    data_dir = run_pipeline(cfg.preprocess, houses=sorted({*cfg.data.val_houses, *cfg.data.test_houses}))
+def _ensemble(parts: list[tuple[Predictions, WindowSet]]) -> tuple[Predictions, WindowSet]:
+    """
+    Uśrednia przewidywania kilku modeli tego samego urządzenia.
 
+    Modele mogą mieć różne okna, więc łączymy je po indeksie próbki celu i bierzemy tylko próbki,
+    które ma każdy model (dłuższe okno = mniej poprawnych okien przy granicach segmentów).
+    """
+    if len(parts) == 1:
+        return parts[0]
+    targets = [ws.target_idx[p.windows].cpu().numpy() for p, ws in parts]
+    common = functools.reduce(np.intersect1d, targets)
+    picks = [np.searchsorted(t, common) for t in targets]  # okna w kolejności rosnącej -> t posortowane
+    mean = lambda f: np.mean([getattr(p, f)[i] for (p, _), i in zip(parts, picks, strict=True)], axis=0)  # noqa: E731
+    first, ws = parts[0]
+    pred = Predictions(
+        power=mean("power"),
+        prob_on=mean("prob_on"),
+        gated_power=mean("gated_power"),
+        true=first.true[picks[0]],
+        windows=first.windows[torch.from_numpy(picks[0]).to(first.windows.device)],
+        loss=float(np.mean([p.loss for p, _ in parts])),
+    )
+    return pred, ws
+
+
+def evaluate_checkpoint(
+    paths: str | Path | list[str | Path], log: bool = True, name: str | None = None
+) -> dict[str, float]:
+    """Ocena jednego checkpointu albo ensemble kilku (uśrednione przewidywania) tego samego urządzenia."""
+    paths = [paths] if isinstance(paths, (str, Path)) else list(paths)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     meta = load_houses()
-    sets = {}
-    for split, houses in [("val", cfg.data.val_houses), ("test", cfg.data.test_houses)]:
-        series = load_split(houses, meta, appliance, data_dir, split)
-        sets[split] = WindowSet(
-            series, cfg.data.window_size, target_offset(cfg), stats, params, cfg.data.input_norm, device
-        )
-    preds = {split: predict(model, ws, cfg.train.gated, cfg.train.amp) for split, ws in sets.items()}
+    parts: dict[str, list[tuple[Predictions, WindowSet]]] = {"val": [], "test": []}
+    cfgs = []
+    for path in paths:
+        cfg, stats, model = load_checkpoint(path, device)
+        cfgs.append(cfg)
+        appliance = cfg.data.appliances[0]
+        params = appliance_params(appliance)
+        houses = sorted({*cfg.data.val_houses, *cfg.data.test_houses})
+        data_dir = run_pipeline(cfg.preprocess, houses=houses)
+        for split, split_houses in [("val", cfg.data.val_houses), ("test", cfg.data.test_houses)]:
+            series = load_split(split_houses, meta, appliance, data_dir, split)
+            ws = WindowSet(series, cfg.data.window_size, target_offset(cfg), stats, params, cfg.data.input_norm, device)
+            parts[split].append((predict(model, ws, cfg.train.gated, cfg.train.amp), ws))
+        del model
+        torch.cuda.empty_cache()
+
+    cfg = cfgs[0]
+    for other in cfgs[1:]:
+        same = (other.data.appliances, other.data.val_houses, other.data.test_houses, other.train.gated)
+        if same != (cfg.data.appliances, cfg.data.val_houses, cfg.data.test_houses, cfg.train.gated):
+            raise ValueError("Ensemble wymaga tego samego urządzenia, domów val/test i trybu gated")
+    cfg = copy.deepcopy(cfg)
+    if name:
+        cfg.name = name
+    elif len(paths) > 1:
+        cfg.name = f"{cfg.name}-ens{len(paths)}"
+    sets, preds = {}, {}
+    for split in ("val", "test"):
+        preds[split], sets[split] = _ensemble(parts[split])
 
     gates = GATE_THRESHOLDS if cfg.train.onoff_weight > 0 else [None]
     rows, best = [], None
@@ -77,7 +125,7 @@ def evaluate_checkpoint(path: str | Path, log: bool = True) -> dict[str, float]:
     if log:
         cfg.name = f"{cfg.name}-eval"
         run = init_run(cfg, "eval", data_hash=data_dir.name)
-        run.config.update({"checkpoint": str(path), "norm_stats": asdict(stats)})
+        run.config.update({"checkpoints": [str(p) for p in paths], "norm_stats": asdict(stats)})
         table = wandb.Table(columns=["gate_threshold", "min_power_w", *keys])
         for g, mw, m in rows:
             table.add_data(str(g), mw, *(m[k] for k in keys))
