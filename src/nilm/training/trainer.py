@@ -286,7 +286,7 @@ def train_appliance(cfg: ExperimentConfig, appliance: str, data_dir: Path, outpu
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     ckpt_path = ckpt_dir / "best.pt"
     monitor = f"val/mae/{appliance}"
-    best, best_epoch, step = float("inf"), -1, 0
+    best, best_epoch, step, skipped_steps = float("inf"), -1, 0, 0
 
     for epoch in range(t.epochs):
         start, running = time.perf_counter(), []
@@ -301,17 +301,24 @@ def train_appliance(cfg: ExperimentConfig, appliance: str, data_dir: Path, outpu
             loss = _loss(out, y, cfg, on_level)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
-            if t.grad_clip > 0:
-                torch.nn.utils.clip_grad_norm_(model.parameters(), t.grad_clip)
-            optimizer.step()
-            if ema is not None:
-                ema.update_parameters(model)
+            grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), t.grad_clip if t.grad_clip > 0 else math.inf)
+            # Pojedynczy krok z gradientem inf/NaN (np. bf16 na długich sekwencjach RNN) psułby wagi i EMA
+            # na resztę treningu, więc go pomijamy; clip_grad_norm_ przed tym nie chroni.
+            if torch.isfinite(grad_norm):
+                optimizer.step()
+                if ema is not None:
+                    ema.update_parameters(model)
+            else:
+                skipped_steps += 1
             scheduler.step()
             running.append(loss.detach())
             step += 1
             if step % LOG_EVERY == 0:
                 run.log(
-                    {"train/loss": float(torch.stack(running[-LOG_EVERY:]).mean()), "lr": scheduler.get_last_lr()[0]},
+                    {
+                        "train/loss": float(torch.stack(running[-LOG_EVERY:]).nanmean()),
+                        "lr": scheduler.get_last_lr()[0],
+                    },
                     step=step,
                 )
 
@@ -323,9 +330,12 @@ def train_appliance(cfg: ExperimentConfig, appliance: str, data_dir: Path, outpu
             torch.save(
                 {"model": eval_model.state_dict(), "config": asdict(run_cfg), "norm_stats": asdict(stats)}, ckpt_path
             )
-        run.log({**val_metrics, "epoch": epoch, "epoch_seconds": train_time}, step=step)
+        run.log(
+            {**val_metrics, "epoch": epoch, "epoch_seconds": train_time, "train/skipped_steps": skipped_steps},
+            step=step,
+        )
         print(
-            f"  epoka {epoch:2d}  train/loss {float(torch.stack(running).mean()):.5f}  "
+            f"  epoka {epoch:2d}  train/loss {float(torch.stack(running).nanmean()):.5f}  "
             f"{monitor} {val_metrics[monitor]:7.2f}  val/f1 {val_metrics[f'val/f1/{appliance}']:.3f}  "
             f"({train_time:.0f}s){'  *' if improved else ''}"
         )
