@@ -1,0 +1,40 @@
+# Wariant bez augmentacji: w r6-rnn-w1199 (aug 0.3/300 W) val był najlepszy w epokach 0-8, a test gorszy od przewidywania zera;
+# offset 300 W i wstrzykiwanie aktywacji zagłuszają sygnał TV (50-150 W).
+# Runda 6: telewizor (nowe urządzenie). Przepis zwycięskiego BiGRU w1199 z r5 (sesje TV trwają godzinami).
+# House_10 poza treningiem: jego gniazdo TV ma stałe 35-47 W tła (100% próbek > progu), więc psuje etykiety on/off.
+# House_11 i 21 (fotowoltaika) poza podziałem jak w v2.
+name: r6-rnn-w1199-noaug
+
+data:
+  window_size: 1199
+  target: center
+  appliances: [television]
+  train_houses: [House_1, House_3, House_4, House_6, House_7, House_8,
+                 House_12, House_13, House_16, House_17, House_18, House_19, House_20]
+  val_houses: [House_5, House_9]
+  test_houses: [House_2, House_15]
+
+model:
+  name: rnn
+  params: {conv_channels: 32, hidden: 128, layers: 2, cell: gru, stride: 3, dropout: 0.1}
+
+train:
+  epochs: 40
+  patience: 8
+  steps_per_epoch: 1000
+  batch_size: 512
+  lr: 0.001
+  weight_decay: 0.0
+  on_fraction: 0.1
+  onoff_weight: 1.0
+  gated: true
+  ema_decay: 0.999
+  ema_warmup: true
+  aug_inject: 0.0
+  aug_offset_w: 0
+
+eval:
+  gate_threshold: 0.5
+
+wandb:
+  tags: [r6, rnn, split-v2, w1199, television, noaug]
