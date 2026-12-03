@@ -22,6 +22,9 @@ APPLIANCE_PARAMS: dict[str, ApplianceParams] = {
     "fridge_freezer": ApplianceParams(on_threshold=50, max_power=400),
     "dishwasher": ApplianceParams(on_threshold=10, max_power=2600),
     "washing_machine": ApplianceParams(on_threshold=20, max_power=2600),
+    # Telewizor: w REFIT to zwykle "Television Site" (TV + dekoder/DVD/konsola na jednym IAM),
+    # w trybie pracy ok. 30-300 W; 20 W odcina czuwanie większości gniazd
+    "television": ApplianceParams(on_threshold=20, max_power=400),
 }
 
 

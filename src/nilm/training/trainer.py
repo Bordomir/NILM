@@ -30,7 +30,7 @@ from nilm.tracking import init_run
 from nilm.training.data import HouseSeries, NormStats, WindowSet, load_house_series
 from nilm.training.metrics import nilm_metrics
 
-EVAL_BATCH = 4096
+EVAL_BATCH = 4096  # dla okna ~300 próbek; dla dłuższych okien proporcjonalnie mniej (pamięć GRU)
 torch.backends.cudnn.benchmark = True
 LOG_EVERY = 50
 
@@ -95,7 +95,8 @@ def predict(model: torch.nn.Module, ws: WindowSet, gated: bool, amp: bool, strid
     model.eval()
     power, gated_power, prob, true, windows_all, losses = [], [], [], [], [], []
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=amp):
-        for windows in ws.sequential(EVAL_BATCH, stride):
+        batch = max(256, EVAL_BATCH * 300 // max(ws.window_size, 300))
+        for windows in ws.sequential(batch, stride):
             x, y = ws.batch(windows)
             out = model(x).float()
             losses.append(F.mse_loss(_output_to_power(out, gated), y, reduction="sum"))
