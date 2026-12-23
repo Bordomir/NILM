@@ -1,0 +1,65 @@
+# Najlepsze modele per urządzenie. Ścieżki względem katalogu głównego repo.
+# Metryki z scripts/evaluate.py --ensemble (post-processing wybrany po val/mae).
+# Podział v2: val [House_5, House_9], test [House_2, House_15].
+#
+# Pola:
+#   wandb_eval     - run ensemble w W&B (DL_NILM/nilm, job_type eval)
+#   postprocess    - wybrany wariant: gate_threshold (null = bez bramki on/off), min_power_w
+#   models         - checkpointy wchodzące w skład ensemble (okno, seed, id runu treningowego)
+
+split: v2
+round: r5
+
+appliances:
+  kettle:
+    wandb_eval: {name: r5-rnn-w299-kettle-ens3, id: zicnov1p}
+    postprocess: {gate_threshold: 0.7, min_power_w: 1000}
+    val: {mae: 8.890, sae: 0.004, f1: 0.842}
+    test: {mae: 4.120, sae: 0.025, f1: 0.893}
+    models:
+      - {file: weights/kettle/r5-rnn-w299-kettle-f7gupb50.pt, window: 299, seed: 42}
+      - {file: weights/kettle/r5-rnn-w299-s1-kettle-8vy6t1xx.pt, window: 299, seed: 1}
+      - {file: weights/kettle/r5-rnn-w299-s2-kettle-bw5pnq0z.pt, window: 299, seed: 2}
+
+  microwave:
+    wandb_eval: {name: r5-rnn-microwave-ens4-mixed, id: ilbky56k}
+    postprocess: {gate_threshold: 0.7, min_power_w: 0}
+    val: {mae: 15.392, sae: 0.536, f1: 0.414}
+    test: {mae: 3.115, sae: 0.044, f1: 0.518}
+    models:
+      - {file: weights/microwave/r5-rnn-w599-microwave-kjqxg1vw.pt, window: 599, seed: 42}
+      - {file: weights/microwave/r5-rnn-w599-s1-microwave-t4xkijqt.pt, window: 599, seed: 1}
+      - {file: weights/microwave/r5-rnn-w599-s2-microwave-2ecafu04.pt, window: 599, seed: 2}
+      - {file: weights/microwave/r5-rnn-w299-microwave-ukbh3f5q.pt, window: 299, seed: 42}
+
+  fridge_freezer:
+    wandb_eval: {name: r5-rnn-w1199-fridge-ens3, id: ec5ix3xc}
+    postprocess: {gate_threshold: null, min_power_w: 25}
+    val: {mae: 30.725, sae: 0.103, f1: 0.794}
+    test: {mae: 19.517, sae: 0.173, f1: 0.776}
+    models:
+      - {file: weights/fridge_freezer/r5-rnn-w1199-fridge_freezer-m6blg0r4.pt, window: 1199, seed: 42}
+      - {file: weights/fridge_freezer/r5-rnn-w1199-s1-fridge_freezer-i4ut7k91.pt, window: 1199, seed: 1}
+      - {file: weights/fridge_freezer/r5-rnn-w1199-s2-fridge_freezer-6glsz00l.pt, window: 1199, seed: 2}
+
+  dishwasher:
+    wandb_eval: {name: r5-rnn-dishwasher-ens4-mixed, id: c96fh3br}
+    postprocess: {gate_threshold: 0.7, min_power_w: 0}
+    val: {mae: 24.443, sae: 0.213, f1: 0.760}
+    test: {mae: 13.913, sae: 0.098, f1: 0.770}
+    models:
+      - {file: weights/dishwasher/r5-rnn-w1199-dishwasher-36c5g542.pt, window: 1199, seed: 42}
+      - {file: weights/dishwasher/r5-rnn-w1199-s1-dishwasher-8jsmef0s.pt, window: 1199, seed: 1}
+      - {file: weights/dishwasher/r5-rnn-w1199-s2-dishwasher-uqw8kaim.pt, window: 1199, seed: 2}
+      - {file: weights/dishwasher/r5-rnn-w599-dishwasher-r0nfjy2d.pt, window: 599, seed: 42}
+
+  washing_machine:
+    wandb_eval: {name: r5-rnn-washing-ens4-mixed, id: v11hbo4a}
+    postprocess: {gate_threshold: 0.7, min_power_w: 0}
+    val: {mae: 18.361, sae: 0.321, f1: 0.559}
+    test: {mae: 5.582, sae: 0.043, f1: 0.851}
+    models:
+      - {file: weights/washing_machine/r5-rnn-w599-washing_machine-0ocxws6u.pt, window: 599, seed: 42}
+      - {file: weights/washing_machine/r5-rnn-w599-s1-washing_machine-5hxyujg9.pt, window: 599, seed: 1}
+      - {file: weights/washing_machine/r5-rnn-w599-s2-washing_machine-5h06kmjs.pt, window: 599, seed: 2}
+      - {file: weights/washing_machine/r5-rnn-w1199-washing_machine-13s6g12v.pt, window: 1199, seed: 42}

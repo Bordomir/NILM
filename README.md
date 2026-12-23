@@ -62,4 +62,5 @@ notebooks/       eksploracja i analizy
 data/raw/        surowe CSV z Kaggle — poza gitem
 data/processed/  wynik obróbki (Parquet) — poza gitem
 outputs/         checkpointy, logi, wyniki — poza gitem
+weights/         wybrane wagi modeli w gicie (opis w weights/README.md)
 ```

@@ -16,3 +16,5 @@ wandb/
 artifacts/
 *.ckpt
 *.pt
+# wyjątek: wybrane wagi modeli dla zespołu (weights/README.md)
+!weights/**/*.pt
